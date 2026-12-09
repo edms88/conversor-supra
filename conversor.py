@@ -223,6 +223,35 @@ def money(value):
         raise InputError("valor monetário inválido") from exc
 
 
+def source_decimal(value):
+    """Converte número da origem sem exigir precisão de centavos."""
+    if isinstance(value, bool):
+        raise InputError("valor numérico inválido")
+    if isinstance(value, str):
+        raw = value.strip()
+        sign = ""
+        if raw.startswith("(") and raw.endswith(")"):
+            sign, raw = "-", raw[1:-1].strip()
+        if raw.startswith(("-", "+")) and not sign:
+            sign, raw = raw[0], raw[1:].strip()
+        if raw.startswith("R$"):
+            raw = raw[2:].strip()
+        if re.fullmatch(r"(?:[0-9]+|[0-9]{1,3}(?:\\.[0-9]{3})+),[0-9]+", raw):
+            raw = raw.replace(".", "").replace(",", ".")
+        elif re.fullmatch(r"[0-9]{1,3}(?:\\.[0-9]{3})+", raw):
+            raw = raw.replace(".", "")
+        elif not re.fullmatch(r"[0-9]+(?:\\.[0-9]+)?", raw):
+            raise InputError("valor numérico inválido")
+        value = sign + raw
+    try:
+        number = Decimal(str(value))
+        if not number.is_finite() or abs(number) >= Decimal("10000000000000"):
+            raise InputError("valor numérico fora da precisão suportada")
+        return number
+    except InvalidOperation as exc:
+        raise InputError("valor numérico inválido") from exc
+
+
 def payment_date(value):
     if isinstance(value, datetime):
         return value
@@ -238,7 +267,7 @@ def payment_date(value):
 
 
 def confirmed_footer(headers, rows):
-    """Reconhece somente um rodapé final composto de somas conciliadas."""
+    """Reconhece rodapé final conciliado, inclusive com drift residual de arredondamento."""
     if len(rows) < 2:
         return False
     footer = rows[-1][1]
@@ -248,9 +277,48 @@ def confirmed_footer(headers, rows):
     used = [i for i, value in enumerate(footer) if not blank(value)]
     if len(used) < 2 or index["valor"] not in used:
         return False
+
     try:
-        totals = [sum((money(row[i]) for _, row in rows[:-1] if not blank(row[i])), Decimal(0)) for i in used]
-        return any(totals) and all(money(footer[i]) == total for i, total in zip(used, totals))
+        exact_nonzero = 0
+        nonzero_compared = 0
+        all_exact = True
+
+        for i in used:
+            source_values = [
+                source_decimal(row[i])
+                for _, row in rows[:-1]
+                if not blank(row[i])
+            ]
+            footer_value = source_decimal(footer[i])
+            total = sum(source_values, Decimal(0))
+
+            if footer_value != 0 or total != 0:
+                nonzero_compared += 1
+
+            if footer_value == total:
+                if footer_value != 0 or total != 0:
+                    exact_nonzero += 1
+                continue
+
+            all_exact = False
+
+            # Alguns relatórios trazem o totalizador calculado sobre precisão interna
+            # maior que a exibida nas linhas. Aceita somente o drift máximo compatível
+            # com arredondamento individual para centavos.
+            tolerance = (CENT / 2) * max(len(source_values), 1)
+            if abs(footer_value - total) > tolerance:
+                return False
+
+        if all_exact:
+            return any(source_decimal(footer[i]) for i in used)
+
+        # Quando houver drift, exige que a maioria dos totais não-zero ainda concilie
+        # exatamente. Isso evita confundir um lançamento incompleto com rodapé.
+        return (
+            nonzero_compared > 0
+            and exact_nonzero >= 2
+            and exact_nonzero * 2 >= nonzero_compared
+        )
     except InputError:
         return False
 
