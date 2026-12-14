@@ -13,6 +13,7 @@ from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile, ZipFile, ZIP_DEFLATED
 
 from openpyxl import Workbook, load_workbook
+from openpyxl.styles import Alignment, Border, Font, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.utils.exceptions import InvalidFileException
 import xlrd
@@ -25,7 +26,10 @@ MAPPING = {
     "v. desconto": "desconto",
     "v. multa atraso": "juros",
 }
-MONEY = ("valor", "desconto", "juros", "vl.total")
+SUPRA_COLUMNS = tuple(MAPPING.values())
+SUPRA_HEADERS = ("DATA", "DESCRIÇÃO", "NR. DOC", "VALOR", "DESCONTO", "JUROS")
+SUPRA_SHEET = "Sheet1"
+MONEY = ("valor", "desconto", "juros")
 CENT = Decimal("0.01")
 
 
@@ -88,7 +92,11 @@ def document(value, fmt=""):
         if number.is_finite() and number == number.to_integral_value():
             digits = str(int(number))
             padding = fmt.split(";")[0]
-            return digits.zfill(len(padding) + (number < 0)) if re.fullmatch(r"0+", padding) else digits
+            # Mantém como texto apenas quando a máscara carrega zeros significativos.
+            if re.fullmatch(r"0+", padding):
+                return digits.zfill(len(padding) + (number < 0))
+            # O modelo SUPRA de referência grava documentos numéricos como número.
+            return int(number)
         raise InputError("Documento numérico deve ser inteiro. Para outros identificadores, use texto.")
     if not isinstance(value, str):
         raise InputError("Documento deve ser texto ou inteiro.")
@@ -360,8 +368,6 @@ def validate_rows(rows, result):
     missing = [h for h in MAPPING if h not in headers]
     if missing:
         result.erros.append("Cabeçalhos obrigatórios ausentes: " + ", ".join(missing))
-    if "vl.total" not in headers:
-        result.avisos.append("vl.total ausente na origem. Campo omitido.")
     populated = {i for i in range(width) if any(not blank(row[i]) for _, row in data)}
     unnamed = [get_column_letter(i + 1) for i in sorted(populated) if not headers[i]]
     if unnamed:
@@ -378,12 +384,16 @@ def validate_rows(rows, result):
         populated = {i for i in range(width) if any(not blank(row[i]) for _, row in data)}
     if not data:
         raise InputError("Nenhum lançamento encontrado.")
-    # Campos do leiaute são preservados mesmo se todos os valores opcionais estiverem vazios.
-    core = [*MAPPING.values(), *(["vl.total"] if "vl.total" in headers else [])]
+    # O arquivo final segue exatamente o leiaute SUPRA de referência:
+    # DATA, DESCRIÇÃO, NR. DOC, VALOR, DESCONTO e JUROS.
+    # Colunas adicionais da origem são úteis apenas para validação do rodapé e não são exportadas.
+    core = list(SUPRA_COLUMNS)
     indexes = [headers.index(h) for h in core]
-    result.colunas_vazias = [h for i, h in enumerate(headers) if h and i not in populated and i not in indexes]
-    indexes += [i for i in sorted(populated) if i not in indexes]
-    result.colunas = [headers[i] for i in indexes]
+    result.colunas_vazias = [
+        h for i, h in enumerate(headers)
+        if h and i not in populated and i not in indexes
+    ]
+    result.colunas = core
     groups = defaultdict(list)
     totals = {h: Decimal(0) for h in MONEY if h in result.colunas}
     counts = Counter()
@@ -432,54 +442,83 @@ def validate_value(header, value):
 
 
 def xlsx_bytes(result):
-    for row in chain((result.colunas,), result.linhas):
+    for row in chain((SUPRA_HEADERS,), result.linhas):
         for value in row:
             if isinstance(value, str) and (len(value) > 32767 or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", value)):
                 raise InputError("Texto excede o limite de uma célula ou contém caracteres incompatíveis com Excel.")
+
     stream = BytesIO()
     book = Workbook()
     try:
         tab = book.active
-        tab.title = "SUPRA"
-        for row_index, row in enumerate(chain((result.colunas,), result.linhas), 1):
+        tab.title = SUPRA_SHEET
+
+        thin = Side(style="thin")
+        header_border = Border(left=thin, right=thin, top=thin, bottom=thin)
+
+        for row_index, row in enumerate(chain((SUPRA_HEADERS,), result.linhas), 1):
             for col_index, value in enumerate(row, 1):
-                cell = tab.cell(row_index, col_index, None if blank(value) else value)
-                if isinstance(value, str) and not blank(value):
-                    cell.data_type = "s"
-                elif isinstance(value, Decimal):
-                    cell.number_format = "#,##0.00"
+                export_value = float(value) if isinstance(value, Decimal) else value
+                cell = tab.cell(
+                    row_index,
+                    col_index,
+                    None if blank(export_value) else export_value,
+                )
+
+                if row_index == 1:
+                    cell.font = Font(bold=True)
+                    cell.alignment = Alignment(horizontal="center")
+                    cell.border = header_border
                 elif isinstance(value, datetime):
-                    has_time = value.time() != datetime.min.time()
-                    cell.number_format = "dd/mm/yyyy hh:mm:ss.000" if has_time else "dd/mm/yyyy"
+                    # Mesmo formato do arquivo-modelo enviado pelo usuário.
+                    cell.number_format = "YYYY-MM-DD HH:MM:SS"
+
         book.save(stream)
     finally:
         book.close()
+
     return stream.getvalue()
 
 
 def verify_xlsx(content, result):
     book = load_workbook(BytesIO(content), read_only=True, data_only=False)
     try:
-        rows = iter(book["SUPRA"].values)
-        if list(next(rows, ())) != result.colunas:
+        rows = iter(book[SUPRA_SHEET].values)
+        if list(next(rows, ())) != list(SUPRA_HEADERS):
             raise InputError("Cabeçalhos divergentes na releitura.")
+
         totals = defaultdict(Decimal)
         count = 0
         for actual in rows:
             if count == len(result.linhas):
                 raise InputError("Quantidade de linhas divergente na releitura.")
-            for h, expected, value in zip(result.colunas, result.linhas[count], actual, strict=True):
+
+            for h, expected, value in zip(
+                result.colunas,
+                result.linhas[count],
+                actual,
+                strict=True,
+            ):
                 if isinstance(expected, Decimal):
                     value = money(value)
                     totals[h] += value
                 elif blank(expected):
                     expected = None
+
                 if value != expected:
-                    raise InputError(f"Valor divergente na releitura, linha {count + 2}, coluna {h}.")
+                    raise InputError(
+                        f"Valor divergente na releitura, linha {count + 2}, coluna {h}."
+                    )
+
             count += 1
+
         if count != len(result.linhas):
             raise InputError("Quantidade de linhas divergente na releitura.")
-        observed = {h: format(totals[h], ".2f") if h in totals else None for h in result.totais}
+
+        observed = {
+            h: format(totals[h], ".2f") if h in totals else None
+            for h in result.totais
+        }
         if observed != result.totais:
             raise InputError("Totais divergentes na releitura.")
     finally:
