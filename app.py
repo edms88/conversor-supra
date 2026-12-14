@@ -4,7 +4,7 @@ from hashlib import sha256
 import pandas as pd
 import streamlit as st
 
-from conversor import InputError, Result, book_type, convert, execution_zip, sheets
+from conversor import InputError, Result, SUPRA_HEADERS, book_type, convert, execution_zip, sheets
 
 st.set_page_config(page_title="Conversor SUPRA", page_icon="📄", layout="wide")
 st.title("Conversor SUPRA")
@@ -97,7 +97,7 @@ for index, result in enumerate(results, 1):
             st.caption(f"Prévia de até 50 linhas · {len(result.linhas)} lançamento(s) na origem")
             preview = pd.DataFrame(
                 [["" if value is None else str(value) for value in row] for row in result.linhas[:50]],
-                columns=result.colunas,
+                columns=SUPRA_HEADERS,
                 index=result.originais[:50],
             )
             preview.index.name = "Linha de origem"
