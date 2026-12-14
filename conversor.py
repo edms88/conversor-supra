@@ -244,11 +244,11 @@ def source_decimal(value):
             sign, raw = raw[0], raw[1:].strip()
         if raw.startswith("R$"):
             raw = raw[2:].strip()
-        if re.fullmatch(r"(?:[0-9]+|[0-9]{1,3}(?:\\.[0-9]{3})+),[0-9]+", raw):
+        if re.fullmatch(r"(?:[0-9]+|[0-9]{1,3}(?:\.[0-9]{3})+),[0-9]+", raw):
             raw = raw.replace(".", "").replace(",", ".")
-        elif re.fullmatch(r"[0-9]{1,3}(?:\\.[0-9]{3})+", raw):
+        elif re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{3})+", raw):
             raw = raw.replace(".", "")
-        elif not re.fullmatch(r"[0-9]+(?:\\.[0-9]+)?", raw):
+        elif not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", raw):
             raise InputError("valor numérico inválido")
         value = sign + raw
     try:
@@ -530,7 +530,7 @@ def execution_zip(results):
     reports = []
     used_export_names = set()
     with ZipFile(stream, "w", ZIP_DEFLATED) as archive:
-        for i, result in enumerate(results, 1):
+        for result in results:
             result.arquivo_exportado = None
             if not result.erros:
                 try:
