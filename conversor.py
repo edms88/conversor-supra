@@ -528,6 +528,7 @@ def verify_xlsx(content, result):
 def execution_zip(results):
     stream = BytesIO()
     reports = []
+    used_export_names = set()
     with ZipFile(stream, "w", ZIP_DEFLATED) as archive:
         for i, result in enumerate(results, 1):
             result.arquivo_exportado = None
@@ -541,7 +542,14 @@ def execution_zip(results):
                 else:
                     stem = PurePosixPath(result.arquivo.replace("\\", "/")).stem
                     stem = re.sub(r"[^\w.-]+", "_", stem).strip("._")[:100] or "arquivo"
-                    result.arquivo_exportado = f"convertidos/{i:03d}_{stem}_SUPRA.xlsx"
+                    export_name = f"{stem}_SUPRA.xlsx"
+                    if export_name in used_export_names:
+                        suffix = 2
+                        while f"{stem}_SUPRA_{suffix}.xlsx" in used_export_names:
+                            suffix += 1
+                        export_name = f"{stem}_SUPRA_{suffix}.xlsx"
+                    used_export_names.add(export_name)
+                    result.arquivo_exportado = f"convertidos/{export_name}"
                     archive.writestr(result.arquivo_exportado, payload)
             report = {key: value for key, value in vars(result).items() if key != "linhas"}
             report["quantidade_lancamentos"] = len(result.linhas)
